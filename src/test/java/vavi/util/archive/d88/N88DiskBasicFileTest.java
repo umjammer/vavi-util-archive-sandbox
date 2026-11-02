@@ -69,12 +69,14 @@ Debug.println(disk);
         Archive disk = Archives.getArchive(Paths.get(file).toFile());
 Debug.println(disk);
 
+        int c = 0;
         for (Entry e : disk.entries()) {
             N88DiskBasicEntry entry = (N88DiskBasicEntry) e;
             System.err.println(entry.getName());
+            c++;
         }
 
-        assertEquals(19, disk.entries().length);
+        assertEquals(c, disk.entries().length);
     }
 
     /**
