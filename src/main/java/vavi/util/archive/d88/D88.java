@@ -13,6 +13,9 @@ import java.io.StringWriter;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.nio.charset.Charset;
+import java.util.Arrays;
+import java.util.Objects;
+import java.util.stream.IntStream;
 
 import vavi.io.LittleEndianDataInputStream;
 import vavi.util.ByteUtil;
@@ -44,7 +47,7 @@ import static java.lang.System.getLogger;
  *     0000H        17       disk name (ASCIIZ)
  *     0011H         9       reserved (00H)
  *     001AH         1       write protect flag (00H:none, 10H:protected)
- *     001BH         1       disk type (00H: 2D, 10H: 2DD, 20H: 2HD)
+ *     001BH         1       disk type (00H: 2D, 10H: 2DD, 20H: 2HD, 30H: 1D)
  *     001CH         4       (DWORD) size of disk
  *     0020H         4       (DWORD) * number of tracks
  *                   :
@@ -97,6 +100,7 @@ public class D88 implements GeometryDiskImage {
         static final int _2D = 0x00;
         static final int _2DD = 0x10;
         static final int _2HD = 0x20;
+        static final int _1D = 0x30;
 
         int size;
 
@@ -120,6 +124,9 @@ public class D88 implements GeometryDiskImage {
                 break;
             case _2HD:
                 pr.println("type: 2HD");
+                break;
+            case _1D:
+                pr.println("type: 1D");
                 break;
             default:
                 pr.println("type: unknown: " + type);
@@ -285,7 +292,7 @@ logger.log(Level.TRACE, "track[0]: " + header.tracks[0]);
 
         d88.header = Header.readFrom(in);
 
-        for (int i = 0; i < 164; i++) {
+        for (int i = 0; i < d88.header.tracks.length; i++) {
             if (d88.header.tracks[i] != 0) {
 //                long l = 0; // TODO ???
 //                while (l < d88.header.tracks[i]) {
@@ -300,13 +307,42 @@ logger.log(Level.TRACE, "track[0]: " + header.tracks[0]);
 
     @Override
     public byte[] readData(int track, int surface, int sector) {
-        return tracks[track * 2 + surface].getSector(sector).data;
+        int index;
+        if (isSingleSided()) {
+            if (surface != 0) {
+                return null;
+            }
+            index = isPacked() ? track : track * 2;
+        } else {
+            index = track * 2 + surface;
+        }
+        if (index >= tracks.length || tracks[index] == null) {
+            return null;
+        }
+        Sector s = tracks[index].getSector(sector);
+        return s == null ? null : s.data;
+    }
+
+    /** 1D disks are often stored as type 2D having no surface 1, so the type alone is not enough. */
+    private boolean isSingleSided() {
+        return header.type == Header._1D ||
+                header.type == Header._2D &&
+                Arrays.stream(tracks).filter(Objects::nonNull).allMatch(t -> t.sectors[0].H == 0);
+    }
+
+    /**
+     * The track table of a single sided disk is either filled consecutively (packed)
+     * or keeps the unused entries for surface 1.
+     */
+    private boolean isPacked() {
+        return IntStream.range(0, tracks.length).anyMatch(i -> i % 2 == 1 && tracks[i] != null);
     }
 
     @Override
     public Density getDensity() {
         return switch (header.type) {
-            case Header._2D -> Density._2D;
+            case Header._1D -> Density._1D;
+            case Header._2D -> isSingleSided() ? Density._1D : Density._2D;
             case Header._2DD -> Density._2DD;
             case Header._2HD -> Density._2HD;
             default -> Density.UNKNOWN;

@@ -16,8 +16,11 @@ import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 import vavi.util.StringUtil;
@@ -44,9 +47,80 @@ public class N88DiskBasicFile implements Archive {
     private static final String encoding = "MS932";
 
     /** */
+    private static final int SECTOR_SIZE = 256;
+
+    /** FAT values greater than this mean the last cluster */
+    private static final int LAST_CLUSTER = 0xc0;
+
+    /**
+     * Disk layouts.
+     * <pre>
+     *              Directory                         ID  FAT (the three are the same)
+     *  1D (5inch)  Track 18           Sector 1 - 12  13  14, 15, 16
+     *  2D (5inch)  Track 18 Surface 1 Sector 1 - 12  13  14, 15, 16
+     *  2D (8inch)  Track 35 Surface 0 Sector 1 - 22  23  24, 25, 26
+     *
+     *  1D (5inch)  Cluster = Track * 2 + (Sector - 1) / 8
+     *              Track   = Cluster / 2
+     *              Sector  = (Cluster % 2) * 8 + 1 [~ 8]
+     *  2D (5inch)  Cluster = Track * 4 + Surface * 2 + (Sector - 1) / 8
+     *              Track   = Cluster / 4
+     *              Surface = (Cluster % 4) / 2
+     *              Sector  = (Cluster % 2) * 8 + 1 [~ 8]
+     *  2D (8inch)  Cluster = Track * 2 + Surface
+     *              Track   = Cluster / 2
+     *              Surface = Cluster % 2
+     *              Sector  = 1 [~ 26]
+     * </pre>
+     */
+    private enum Format {
+        _1D_5INCH(1, 2, 8, 18, 0, 12),
+        _2D_5INCH(2, 2, 8, 18, 1, 12),
+        /** a.k.a. 2HD */
+        _2D_8INCH(2, 1, 26, 35, 0, 22);
+
+        final int surfaces;
+        /** per one surface of a track */
+        final int clustersPerTrack;
+        final int sectorsPerCluster;
+        /** track where the directory, ID and FAT are */
+        final int systemTrack;
+        final int systemSurface;
+        final int directorySectors;
+
+        Format(int surfaces, int clustersPerTrack, int sectorsPerCluster, int systemTrack, int systemSurface, int directorySectors) {
+            this.surfaces = surfaces;
+            this.clustersPerTrack = clustersPerTrack;
+            this.sectorsPerCluster = sectorsPerCluster;
+            this.systemTrack = systemTrack;
+            this.systemSurface = systemSurface;
+            this.directorySectors = directorySectors;
+        }
+
+        /** the directory is followed by the ID sector, then the FAT */
+        int fatSector() {
+            return directorySectors + 2;
+        }
+
+        int track(int cluster) {
+            return cluster / (surfaces * clustersPerTrack);
+        }
+
+        int surface(int cluster) {
+            return cluster / clustersPerTrack % surfaces;
+        }
+
+        int firstSector(int cluster) {
+            return cluster % clustersPerTrack * sectorsPerCluster + 1;
+        }
+    }
+
+    /** */
     private final Map<String, Entry> entries = new HashMap<>();
     /** */
     private final GeometryDiskImage diskImage;
+    /** */
+    private final Format format;
     /** */
     private final InputStream is;
     /** */
@@ -79,20 +153,15 @@ public class N88DiskBasicFile implements Archive {
 if (logger.isLoggable(Level.DEBUG)) {
  System.err.println("-fname----:aREP   m: SC");
 }
-        // Directory
-        //  1D(5inch)    Track 18           Sector 1 - 12
-        //  2D(5inch)    Track 18 Surface 1 Sector 1 - 12
-        //  2D(8inch)    Track 35 Surface 0 Sector 1 - 22
-        // currently deals only 2D TODO else 2D
-        int[] ts = switch (diskImage.getDensity()) {
-            default -> new int[] {18, 1};
-            case _2HD -> new int[] {35, 0};
+        this.format = switch (diskImage.getDensity()) {
+            case _1D -> Format._1D_5INCH;
+            case _2HD -> Format._2D_8INCH;
+            default -> Format._2D_5INCH;
         };
-        int t = ts[0];
-        int s = ts[1];
+logger.log(Level.DEBUG, "format: " + format);
 
-        for (int i = 0; i < 12; i++) {
-            byte[] data = diskImage.readData(t, s, i + 1);
+        for (int i = 1; i <= format.directorySectors; i++) {
+            byte[] data = readSector(format.systemTrack, format.systemSurface, i);
 if (logger.isLoggable(Level.DEBUG)) {
  System.err.println(StringUtil.getDump(data));
 }
@@ -115,6 +184,7 @@ if (logger.isLoggable(Level.DEBUG)) {
                     N88DiskBasicEntry entry = new N88DiskBasicEntry(name,
                                                                     data[j * 16 + 9],
                                                                     data[j * 16 + 10] & 0xff);
+                    entry.setSize(sizeOf(data[j * 16 + 10] & 0xff));
                     entries.put(name, entry);
 if (logger.isLoggable(Level.DEBUG)) {
  System.err.println(entry);
@@ -124,10 +194,7 @@ if (logger.isLoggable(Level.DEBUG)) {
             }
         }
 
-        // ID Sector
-        // 1D(5inch)  Track 18 Sector 13
-        //  2D(5inch) Track 18 Surface 1 Sector 13
-        //  2D(8inch) Track 35 Surface 0 Sector 23
+        // ID Sector (next to the directory, see Format)
         // 0x00 disk total attribute @see Entry.attribte
         // 0x01 number of files that is able to OPEN at the same time
         // 0x02 - 0xff BASIC Text
@@ -175,78 +242,80 @@ if (logger.isLoggable(Level.DEBUG)) {
     }
 
     /**
-     * Cluster
-     * <pre>
-     *  1D (5inch)  Cluster = Track * 2 + Sector / 9
-     *              Track   = Cluster / 2
-     *              Sector  = (Cluster % 2) * 8 + 1 [~ 8]
-     *  2D (5inch)  Cluster = Track * 4 + Surface * 2 + Sector / 9
-     *              Track   = Cluster / 4
-     *              Surface = (Cluster % 4) / 2
-     *              Sector  = (Cluster % 2) * 8 + 1 [~ 8]
-     *  2D (8inch)  Cluster = Track * 2 + Surface
-     *              Track   = Cluster / 2
-     *              Surface = Cluster % 2
-     *              Sector  = 1 [~ 26]
-     * </pre>
-     * TODO currently deals only 2D
+     * Larger sectors are accepted because copy protected disks may have them.
+     *
+     * @throws IOException the sector is missing or too small, i.e. not a N88 disk basic disk
      */
-    private byte[][] readCluster(int cluster) {
-        int track = cluster / 4;
-        int surface = (cluster % 4) / 2;
-        int sector = (cluster % 2) * 8 + 1;
-
-        byte[][] data = new byte[8][];
-
-        for (int i = 0; i < 8; i++) {
-            data[i] = diskImage.readData(track, surface, sector + i);
-logger.log(Level.DEBUG, "%08x: %d, %d, %d".formatted(cluster, track, surface, (sector + i)));
+    private byte[] readSector(int track, int surface, int sector) throws IOException {
+        byte[] data = diskImage.readData(track, surface, sector);
+        if (data == null || data.length < SECTOR_SIZE) {
+            throw new IOException("not a N88 disk basic disk (%s), track: %d, surface: %d, sector: %d, size: %s"
+                    .formatted(format, track, surface, sector, data == null ? "none" : data.length));
         }
-
         return data;
     }
 
-    @Override
-    public InputStream getInputStream(Entry entry) {
-        // FAT
-        //  1D(5inch)    Track 18           Sector 14, 15, 16 (the three are the same)
-        //  2D(5inch)    Track 18 Surface 1 Sector 14, 15, 16 (the three are the same)
-        //  2D(8inch)    Track 35 Surface 0 Sector 24, 25, 26 (the three are the same)
-        // TODO currently deals only 2D
-        byte[] data = diskImage.readData(18, 1, 14);
+    /**
+     * Follows the cluster chain.
+     *
+     * @return sectors of the file (not copied)
+     * @throws IOException the chain is broken
+     */
+    private List<byte[]> readSectors(int startCluster) throws IOException {
+        byte[] fat = readSector(format.systemTrack, format.systemSurface, format.fatSector());
 
-        ByteArrayOutputStream os = new ByteArrayOutputStream();
-
-        int c = ((int[]) entry.getExtra())[1]; // startCluster
-//logger.log(Level.TRACE, nc));
+        List<byte[]> result = new ArrayList<>();
+        BitSet visited = new BitSet();
+        int cluster = startCluster;
 
         while (true) {
-
-            int nc = data[c] & 0xff;
-
-            byte[][] tmp = readCluster(c);
-//logger.log(Level.TRACE, "tmp: " + tmp.length + "x" + tmp[0].length);
-
-try {
-            // TODO currently deals only 2D
-            int max = (nc < 0xc1) ? 8 : nc & 0x1f;
-            for (int i = 0; i < max; i++) {
-                os.write(tmp[i], 0, tmp[i].length);
+            if (cluster >= fat.length || visited.get(cluster)) {
+                throw new IOException("broken cluster chain, start: %02x, cluster: %02x".formatted(startCluster, cluster));
             }
-} catch (ArrayIndexOutOfBoundsException e) {
- throw new IllegalArgumentException("only support 2d (sectors 8)");
-}
-//logger.log(Level.TRACE, " + max + ")");
+            visited.set(cluster);
 
-            if (nc > 0xc0) {
-                break;
+            // next cluster, or 0xc0 + number of sectors used in the last cluster
+            int next = fat[cluster] & 0xff;
+            boolean last = next > LAST_CLUSTER;
+            int sectors = last ? next - LAST_CLUSTER : format.sectorsPerCluster;
+            if (sectors > format.sectorsPerCluster) {
+                throw new IOException("broken cluster chain, start: %02x, cluster: %02x, fat: %02x".formatted(startCluster, cluster, next));
             }
 
-            c = nc;
+            int track = format.track(cluster);
+            int surface = format.surface(cluster);
+            int sector = format.firstSector(cluster);
+logger.log(Level.DEBUG, "%02x: %d, %d, %d + %d".formatted(cluster, track, surface, sector, sectors));
+            for (int i = 0; i < sectors; i++) {
+                result.add(readSector(track, surface, sector + i));
+            }
+
+            if (last) {
+                return result;
+            }
+
+            cluster = next;
         }
-//logger.log(Level.TRACE, "");
+    }
 
-        entry.setSize(os.size());
+    /** @return size in sector granularity, -1 when the cluster chain is broken */
+    private long sizeOf(int startCluster) {
+        try {
+            return readSectors(startCluster).stream().mapToLong(b -> b.length).sum();
+        } catch (IOException e) {
+logger.log(Level.DEBUG, e.getMessage());
+            return -1;
+        }
+    }
+
+    @Override
+    public InputStream getInputStream(Entry entry) throws IOException {
+        int startCluster = ((int[]) entry.getExtra())[1];
+
+        ByteArrayOutputStream os = new ByteArrayOutputStream();
+        for (byte[] sector : readSectors(startCluster)) {
+            os.write(sector);
+        }
 
         return new ByteArrayInputStream(os.toByteArray());
     }
