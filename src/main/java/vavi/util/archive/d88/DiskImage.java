@@ -20,7 +20,7 @@ public interface DiskImage {
 
     interface GeometryDiskImage extends DiskImage {
 
-        /** */
+        /** @return null when the sector does not exist */
         byte[] readData(int track, int surface, int sector);
     }
 
@@ -31,6 +31,7 @@ public interface DiskImage {
     }
 
     enum Density {
+        _1D,
         _2D,
         _2DD,
         _2HD,

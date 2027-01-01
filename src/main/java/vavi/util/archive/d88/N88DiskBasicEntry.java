@@ -67,18 +67,17 @@ public class N88DiskBasicEntry implements Entry {
 
     @Override
     public String getComment() {
-        throw new UnsupportedOperationException("non sense");
+        return "";
     }
 
     @Override
     public long getCompressedSize() {
-        throw new UnsupportedOperationException("non sense");
+        return -1;
     }
 
     @Override
     public long getCrc() {
-        // TODO Auto-generated method stub
-        return 0;
+        return -1;
     }
 
     /**
@@ -91,9 +90,14 @@ public class N88DiskBasicEntry implements Entry {
 
     @Override
     public int getMethod() {
-        throw new UnsupportedOperationException("non sense");
+        return -1;
     }
 
+    /**
+     * The directory has no byte length, so this is a multiple of the sector size.
+     *
+     * @return same as the length of the extracted data, -1 when unknown (the cluster chain is broken)
+     */
     @Override
     public long getSize() {
         return size;
@@ -112,17 +116,14 @@ public class N88DiskBasicEntry implements Entry {
 
     @Override
     public void setComment(String comment) {
-        throw new UnsupportedOperationException("non sense");
     }
 
     @Override
     public void setCompressedSize(long csize) {
-        throw new UnsupportedOperationException("non sense");
     }
 
     @Override
     public void setCrc(long crc) {
-        throw new UnsupportedOperationException("non sense");
     }
 
     /**
@@ -136,10 +137,8 @@ public class N88DiskBasicEntry implements Entry {
 
     @Override
     public void setMethod(int method) {
-        throw new UnsupportedOperationException("non sense");
     }
 
-    // TODO size is not set until getInputStream
     @Override
     public void setSize(long size) {
         this.size = size;
