@@ -69,6 +69,7 @@ and [vavi-net-fuse](https://github.com/umjammer/vavi-apps-fuse/tree/master/vavi-
  * ~~https://github.com/prog-ai/ArchivR (wip)~~
  * https://bitbucket.org/magli143/exomizer/wiki/Home
  * brotli (wip)
+ * test d88 2dd sample
 
 ---
 
